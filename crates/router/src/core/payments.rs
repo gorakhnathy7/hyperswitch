@@ -291,7 +291,7 @@ where
                 .await?;
 
             let (call_connector_service_response, updated_state) =
-                decide_unified_connector_service_call(
+                Box::pin(decide_unified_connector_service_call(
                     state,
                     req_state.clone(),
                     platform.get_processor(),
@@ -310,7 +310,7 @@ where
                     mca_type_details.clone(),
                     router_data,
                     tokenization_action,
-                )
+                ))
                 .await?;
 
             // Update customer at provider level before update_trackers
@@ -402,7 +402,7 @@ where
                 .await?;
 
             let (call_connector_service_response, updated_state) =
-                decide_unified_connector_service_call(
+                Box::pin(decide_unified_connector_service_call(
                     state,
                     req_state.clone(),
                     platform.get_processor(),
@@ -421,7 +421,7 @@ where
                     mca_type_details.clone(),
                     router_data,
                     tokenization_action,
-                )
+                ))
                 .await?;
 
             // Update customer at provider level before update_trackers
@@ -1235,7 +1235,7 @@ where
                         .await?;
 
                     let (updated_customer, call_connector_service_response, updated_state) =
-                        decide_unified_connector_service_call(
+                        Box::pin(decide_unified_connector_service_call(
                             state,
                             platform.get_processor(),
                             platform.get_initiator(),
@@ -1253,7 +1253,7 @@ where
                             merchant_connector_account.clone(),
                             router_data,
                             tokenization_action,
-                        )
+                        ))
                         .await?;
 
                     // Update customer at provider level before update_trackers
@@ -1441,7 +1441,7 @@ where
                         .await?;
 
                     let (updated_customer, call_connector_service_response, updated_state) =
-                        decide_unified_connector_service_call(
+                        Box::pin(decide_unified_connector_service_call(
                             state,
                             platform.get_processor(),
                             platform.get_initiator(),
@@ -1459,7 +1459,7 @@ where
                             merchant_connector_account.clone(),
                             router_data,
                             tokenization_action,
-                        )
+                        ))
                         .await?;
 
                     // Update customer at provider level before update_trackers
@@ -6618,7 +6618,7 @@ where
         (router_data, should_continue_further)
     };
 
-    let updated_customer = call_create_connector_customer_if_required(
+    let updated_customer = Box::pin(call_create_connector_customer_if_required(
         state,
         connector_customer_map,
         processor,
@@ -6628,7 +6628,7 @@ where
         payment_data,
         router_data.access_token.as_ref(),
         &context,
-    )
+    ))
     .await?;
 
     if let Some(connector_customer_id) = core_utils::get_connector_customer_id(
@@ -7188,16 +7188,17 @@ where
     // Extract previous gateway from payment data
     let previous_gateway = extract_gateway_system_from_payment_intent(payment_data);
 
-    let (execution_path, updated_state, rollout_result) = should_call_unified_connector_service(
-        state,
-        processor,
-        &router_data,
-        previous_gateway,
-        call_connector_action.clone(),
-        shadow_ucs_call_connector_action.clone(),
-        common_enums::TransactionType::Payment,
-    )
-    .await?;
+    let (execution_path, updated_state, rollout_result) =
+        Box::pin(should_call_unified_connector_service(
+            state,
+            processor,
+            &router_data,
+            previous_gateway,
+            call_connector_action.clone(),
+            shadow_ucs_call_connector_action.clone(),
+            common_enums::TransactionType::Payment,
+        ))
+        .await?;
 
     let lineage_ids = grpc_client::LineageIds::new(
         business_profile.merchant_id.clone(),
@@ -7231,7 +7232,7 @@ where
             gateway_context.get_gateway_system(),
         )?;
     }
-    let (updated_customer, call_connector_service_response) = call_connector_service(
+    let (updated_customer, call_connector_service_response) = Box::pin(call_connector_service(
         &updated_state,
         processor,
         initiator,
@@ -7248,7 +7249,7 @@ where
         router_data,
         tokenization_action,
         gateway_context,
-    )
+    ))
     .await?;
 
     Ok((
@@ -13176,6 +13177,10 @@ where
             validate_connector_mandate_status_for_mit(
                 &connector_routing_data.connector_data,
                 mandate_reference_record,
+                hyperswitch_interfaces::api::CurrentFlowInfo::ConnectorMandateRevoke {
+                    payment_method_type: mandate_reference_record.payment_method_type,
+                    payment_method_id: Some(payment_method_info.get_id().clone()),
+                },
             )?;
 
             helpers::validate_connector_mandate_currency(
@@ -13257,6 +13262,10 @@ where
                             validate_connector_mandate_status_for_mit(
                                 &connector_data,
                                 mandate_reference_record,
+                                hyperswitch_interfaces::api::CurrentFlowInfo::ConnectorMandateRevoke {
+                                    payment_method_type: mandate_reference_record.payment_method_type,
+                                    payment_method_id: Some(payment_method_info.get_id().clone()),
+                                },
                             )?;
 
                             helpers::validate_connector_mandate_currency(
@@ -13340,22 +13349,21 @@ where
 fn validate_connector_mandate_status_for_mit(
     connector_data: &api::ConnectorData,
     mandate_reference_record: &mandates::PaymentsMandateReferenceRecord,
+    current_flow: hyperswitch_interfaces::api::CurrentFlowInfo,
 ) -> RouterResult<()> {
-    let should_allow_inactive_connector_mandate = connector_data
-        .connector
-        .should_allow_mit_when_connector_mandate_status_is_inactive()
-        .unwrap_or(true);
-
-    common_utils::fp_utils::when(
-        !should_allow_inactive_connector_mandate
-            && mandate_reference_record.connector_mandate_status
-                == Some(common_enums::ConnectorMandateStatus::Inactive),
-        || {
+    match mandate_reference_record.connector_mandate_status {
+        Some(mandate_status)
+            if !connector_data
+                .connector
+                .should_allow_mit(mandate_status, current_flow)
+                .unwrap_or(true) =>
+        {
             Err(report!(errors::ApiErrorResponse::MandateValidationFailed {
-                reason: "connector mandate is inactive".into(),
+                reason: format!("connector mandate is {mandate_status}"),
             }))
-        },
-    )
+        }
+        _ => Ok(()),
+    }
 }
 
 pub fn filter_ntid_supported_connectors(
