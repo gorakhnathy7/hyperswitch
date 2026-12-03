@@ -281,7 +281,6 @@ export const connectorDetails = {
         currency: "USD",
         customer_acceptance: null,
         setup_future_usage: "on_session",
-        billing: billing_with_newline,
       },
       Response: {
         status: 200,
